@@ -41,6 +41,17 @@
           }
         }
       },
+      "accessories": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["channel"],
+          "properties": {
+            "channel": { "type": "integer" },
+            "enabled": { "type": "boolean", "default": true }
+          }
+        }
+      },
       "devices": {
         "type": "array",
         "orderable": true,

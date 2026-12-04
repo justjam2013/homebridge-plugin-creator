@@ -38,14 +38,11 @@ test('registers the consumer platform and accepts Homebridge lifecycle calls', a
   createEsmPlugin({ moduleLocation: pathToFileURL(moduleLocation).href })(api);
   const log = { error: message => assert.fail(message) };
   const first = new Platform(log, { platform: 'Example', token: 'first-token' }, api);
-  const second = new Platform(log, { platform: 'Example', token: 'second-token' }, api);
   first.configureAccessory({ UUID: 'first' });
-  second.configureAccessory({ UUID: 'second' });
   api.emit('didFinishLaunching');
   api.emit('shutdown');
   assert.deepEqual(api.eventNames(), []);
   assert.deepEqual(Object.keys(first), []);
-  assert.deepEqual(Object.keys(second), []);
 });
 
 test('loads package metadata and applies defaults to independent copies', (t) => {
@@ -168,6 +165,9 @@ test('logs validation errors without changing input and accepts later valid inst
   assert.equal(raw.enabled, 'true');
 
   const errorCount = errors.length;
+  const nextApi = new EventEmitter();
+  nextApi.registerPlatform = api.registerPlatform;
+  createPlugin({ moduleLocation })(nextApi);
   new Platform(log, { platform: 'Example', token: 'configured' }, api);
   assert.equal(errors.length, errorCount);
 });
@@ -202,6 +202,7 @@ test('generates Config with the required fields and materialized defaults', (t) 
     const validated: Config = {
       platform: 'Example', token: 'secret', enabled: true,
       settings: { interval: 5, label: 'device' }, devices: [{ id: 'a', active: true }],
+      accessories: [{ id: 'serial', name: 'Lamp', channel: 2, enabled: true }],
     };
     const { platform, token, enabled: defaulted, ...withoutRequiredFields } = validated;
     // @ts-expect-error Homebridge supplies the required platform field.
@@ -224,6 +225,19 @@ test('generates Config with the required fields and materialized defaults', (t) 
       const count: number = combined.combined.count;
       const enabled: boolean = combined.combined.enabled;
       const unit: string = combined.combined.unit;
+    }
+    // @ts-expect-error The framework requires a string ID.
+    const wrongId: Config = { ...validated, accessories: [{ id: 1, name: 'Lamp', channel: 2, enabled: true }] };
+    // @ts-expect-error The framework requires a name.
+    const missingName: Config = { ...validated, accessories: [{ id: 'serial', channel: 2, enabled: true }] };
+    // @ts-expect-error The developer's channel is required.
+    const missingChannel: Config = { ...validated, accessories: [{ id: 'serial', name: 'Lamp', enabled: true }] };
+    // @ts-expect-error The developer's enabled default is materialized.
+    const missingAccessoryDefault: Config = { ...validated, accessories: [{ id: 'serial', name: 'Lamp', channel: 2 }] };
+    if (validated.accessories) {
+      const id: string = validated.accessories[0].id;
+      const name: string = validated.accessories[0].name;
+      const channel: number = validated.accessories[0].channel;
     }
     const enabled: boolean = validated.enabled;
     const interval: number = validated.settings.interval;
@@ -279,4 +293,125 @@ test('package root is the Creator Homebridge initializer', () => {
 
 test('the framework entry point exposes only the initializer factory', () => {
   assert.deepEqual(Object.keys(require('homebridge-plugin-creator/framework')), ['createPlugin']);
+});
+
+test('validates standard accessory fields with developer extras and reserves identity declarations', (t) => {
+  const { directory, moduleLocation } = consumerFixture(t);
+  const validate = compileConfigValidator(loadPackageSchema(moduleLocation).schema);
+  const base = { platform: 'Example', token: 'configured' };
+  const first = { id: '__proto__', name: 'Kitchen', channel: 1 };
+  const second = { id: ' __proto__ ', name: 'Kitchen', channel: 2 };
+  assert.deepEqual(validateConfigCopy({ ...base, accessories: [first, second] }, validate).accessories,
+    [{ ...first, enabled: true }, { ...second, enabled: true }]);
+  assert.equal(first.enabled, undefined);
+  for (const accessories of [
+    null, {},
+    [{ ...first, id: undefined }], [{ ...first, id: '' }], [{ ...first, id: 7 }],
+    [{ ...first, name: undefined }], [{ ...first, name: '  ' }], [{ ...first, name: 7 }],
+    [{ ...first, channel: '1' }], [{ ...first, extra: 'unexpected' }],
+    [first, { ...first, name: 'Different' }],
+  ]) {
+    assert.equal(validateConfigCopy({ ...base, accessories }, validate), undefined);
+  }
+
+  for (const spec of [
+    { properties: { accessories: { default: [] } } },
+    { properties: { accessories: { items: { properties: { id: { default: 'assigned' } } } } } },
+    { properties: { accessories: { items: { required: ['name'] } } } },
+    { allOf: [{ properties: { accessories: { type: 'null' } } }] },
+    { patternProperties: { '^accessories$': { type: 'null' } } },
+  ]) {
+    writeFileSync(join(directory, 'config.schema.json'), JSON.stringify({
+      pluginAlias: 'Example', pluginType: 'platform', schema: { type: 'object', ...spec },
+    }));
+    assert.throws(() => createPlugin({ moduleLocation }), /framework owns|reserved.*field/i);
+  }
+});
+
+test('reconciles serialized Homebridge accessories only with valid config and established ownership', async () => {
+  const { dirname } = require('node:path');
+  const { HomebridgeAPI } = await import(pathToFileURL(join(dirname(require.resolve('homebridge')), 'api.js')).href);
+  const initializer = require('homebridge-plugin-creator');
+  const errors = [];
+  const log = { error: message => errors.push(message) };
+  const base = { platform: 'PluginCreator', name: 'First platform name' };
+  const keep = { id: 'serial-1', name: 'First name' };
+  const remove = { id: 'serial-2', name: 'Obsolete' };
+  const add = { id: 'serial-3', name: 'New' };
+
+  function prepare(config, cached = [], secondConfig) {
+    const api = new HomebridgeAPI();
+    const calls = { registered: [], updated: [], removed: [] };
+    let Platform;
+    api.on('registerPlatform', (_alias, constructor) => { Platform = constructor; });
+    api.on('registerPlatformAccessories', entries => calls.registered.push(...entries));
+    api.on('updatePlatformAccessories', entries => calls.updated.push(...entries));
+    api.on('unregisterPlatformAccessories', entries => calls.removed.push(...entries));
+    initializer(api);
+    const platform = new Platform(log, config);
+    cached.forEach(entry => platform.configureAccessory(entry));
+    if (secondConfig) {
+      const second = new Platform(log, secondConfig);
+      cached.forEach(entry => second.configureAccessory(entry));
+    }
+    return { api, calls, launch: () => api.signalFinished() };
+  }
+
+  const first = prepare({ ...base, accessories: [keep, remove] });
+  assert.deepEqual(first.calls.registered, []);
+  first.launch();
+  first.launch();
+  const [original, obsolete] = first.calls.registered;
+  assert.equal(first.calls.registered.length, 2);
+  const { platformAccessory: Accessory, hap } = first.api;
+  const restore = accessory => Accessory.deserialize(JSON.parse(JSON.stringify(Accessory.serialize(accessory))));
+  const restored = restore(original);
+  const old = restore(obsolete);
+  const foreign = new Accessory('Foreign', hap.uuid.generate('foreign'));
+  foreign.context = { ...original.context };
+  const renamed = { ...keep, name: 'Renamed' };
+  const nextConfig = { ...base, name: 'Renamed platform', accessories: [renamed, add] };
+  const restart = prepare(nextConfig, [restored, old, foreign]);
+  restart.launch();
+  assert.deepEqual(restart.calls.removed, [old]);
+  assert.deepEqual(restart.calls.updated, [restored]);
+  assert.equal(restart.calls.registered.length, 1);
+  assert.equal(restart.calls.registered[0].displayName, add.name);
+  assert.equal(restored.UUID, original.UUID);
+  assert.equal(restored.displayName, renamed.name);
+  assert.equal(restored._associatedHAPAccessory.displayName, renamed.name);
+  assert.equal(restored.getService(hap.Service.AccessoryInformation).getCharacteristic(hap.Characteristic.Name).value, renamed.name);
+
+  const independent = prepare(nextConfig);
+  independent.launch();
+  assert.equal(independent.calls.registered[0].UUID, original.UUID);
+  assert.notEqual(independent.calls.registered[0], restored);
+
+  const noChanges = { registered: [], updated: [], removed: [] };
+  for (const invalid of [
+    { ...base, accessories: [keep, renamed] },
+    { ...base, accessories: [{ name: 'No ID' }] },
+    { ...base, name: 9, accessories: [] },
+    base,
+  ]) {
+    const unsafe = prepare(invalid, [restored, old]);
+    unsafe.launch();
+    assert.deepEqual(unsafe.calls, noChanges);
+    assert.equal(restored.displayName, renamed.name);
+  }
+  const duplicated = prepare(nextConfig, [restored, old], { ...base, accessories: [] });
+  duplicated.launch();
+  assert.deepEqual(duplicated.calls, noChanges);
+  assert.match(errors.join('\n'), /uniqueItemProperties/);
+  assert.match(errors.join('\n'), /Multiple platform instances/);
+
+  const collision = new Accessory('Foreign with conflicting UUID', restored.UUID);
+  const blocked = prepare(nextConfig, [collision, old]);
+  blocked.launch();
+  assert.deepEqual(blocked.calls, noChanges);
+  assert.match(errors.join('\n'), /Conflicting accessory UUID/);
+
+  const empty = prepare({ ...base, accessories: [] }, [restored, old, foreign]);
+  empty.launch();
+  assert.deepEqual(empty.calls.removed, [restored, old]);
 });

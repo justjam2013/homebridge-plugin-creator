@@ -80,11 +80,51 @@ export function loadPackageSchema(moduleLocation: string | URL): {
     ...(isObject(properties) ? properties : undefined),
     name: { ...(isObject(properties) && isObject(properties.name) ? properties.name : undefined), type: 'string' },
     _bridge: { type: 'object' },
+    accessories: accessorySchema(isObject(properties) ? properties.accessories : undefined),
     platform: { type: 'string' },
   };
   schema.required = [...new Set([...(Array.isArray(required) ? required : []), 'platform'])];
 
   return { metadata: { pluginName: name, platformName: pluginAlias }, schema };
+}
+
+function accessorySchema(declaration: unknown): Schema {
+  if (declaration !== undefined && (!isObject(declaration)
+    || Object.keys(declaration).some((key: string): boolean => !['type', 'items'].includes(key))
+    || (declaration.type !== undefined && declaration.type !== 'array'))) {
+    throw new Error('The framework owns "accessories". Declare extra fields in accessories.items.properties.');
+  }
+  const items: unknown = declaration?.items;
+  if (items !== undefined && (!isObject(items)
+    || Object.keys(items).some((key: string): boolean => !['type', 'properties', 'required', 'additionalProperties'].includes(key))
+    || (items.type !== undefined && items.type !== 'object')
+    || (items.properties !== undefined && !isObject(items.properties))
+    || (items.required !== undefined && !Array.isArray(items.required))
+    || (items.additionalProperties !== undefined && typeof items.additionalProperties !== 'boolean'))) {
+    throw new Error('accessories.items must declare a single object shape for extra accessory fields');
+  }
+  const properties: Schema = isObject(items?.properties) ? items.properties : {};
+  const required: unknown[] = Array.isArray(items?.required) ? items.required : [];
+  for (const field of ['id', 'name']) {
+    if (Object.hasOwn(properties, field) || required.includes(field)) {
+      throw new Error(`Consumer schema cannot redeclare reserved accessory field "${field}"`);
+    }
+  }
+  return {
+    type: 'array',
+    uniqueItemProperties: ['id'],
+    items: {
+      ...items,
+      type: 'object',
+      additionalProperties: items?.additionalProperties ?? false,
+      properties: {
+        ...properties,
+        id: { type: 'string', minLength: 1 },
+        name: { type: 'string', minLength: 1, pattern: '\\S' },
+      },
+      required: [...required, 'id', 'name'],
+    },
+  };
 }
 
 const schemaMaps: readonly string[] = ['properties', 'patternProperties', 'dependencies', '$defs', 'definitions'];
@@ -159,7 +199,7 @@ export function localReference(root: Schema, ref: string): unknown {
 
 function protectPlatformFields(root: Schema): void {
   const visited: Set<Schema> = new Set();
-  const reserved: readonly string[] = ['platform', '_bridge'];
+  const reserved: readonly string[] = ['platform', '_bridge', 'accessories'];
 
   function inspect(schema: Schema): void {
     if (visited.has(schema)) {
@@ -167,14 +207,15 @@ function protectPlatformFields(root: Schema): void {
     }
     visited.add(schema);
     for (const field of reserved) {
+      const allowDeclaration: boolean = schema === root && field === 'accessories';
       const patterns: unknown = schema.patternProperties;
       const dependencies: unknown = schema.dependencies;
-      if ((isObject(schema.properties) && Object.hasOwn(schema.properties, field))
+      if ((!allowDeclaration && isObject(schema.properties) && Object.hasOwn(schema.properties, field))
         || (isObject(patterns) && Object.keys(patterns).some((pattern: string): boolean => new RegExp(pattern, 'u').test(field)))
-        || (Array.isArray(schema.required) && schema.required.includes(field))
+        || (!allowDeclaration && Array.isArray(schema.required) && schema.required.includes(field))
         || (isObject(dependencies) && (Object.hasOwn(dependencies, field)
           || Object.values(dependencies).some((dependency: unknown): boolean => Array.isArray(dependency) && dependency.includes(field))))) {
-        throw new Error(`Consumer schema cannot redeclare reserved Homebridge field "${field}"`);
+        throw new Error(`Consumer schema cannot redeclare reserved ${field === 'accessories' ? 'framework' : 'Homebridge'} field "${field}"`);
       }
     }
     if (isObject(schema.properties) && Object.hasOwn(schema.properties, 'name')) {
