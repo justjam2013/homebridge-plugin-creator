@@ -8,8 +8,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createPlugin } = require('../dist/create-plugin.js');
 
 const framework = resolve(__dirname, '../vendor/homebridge-plugin-framework-0.1.0.tgz');
-const packageName = 'homebridge-step-7a-switch';
-const platformAlias = 'Step7ASwitch';
+const platformAlias = 'Step7Smoke';
 const pin = '031-45-154';
 const switchType = '49';
 const onType = '25';
@@ -18,7 +17,7 @@ function npm(cwd, ...args) {
   execFileSync('npm', args, { cwd, stdio: 'inherit' });
 }
 
-async function runBridge(host, storage, version, verify) {
+async function runBridge(host, storage, packageName, version, verify) {
   const bridge = spawn(process.execPath, [
     '--require', join(host, 'loopback.cjs'),
     join(host, 'node_modules/homebridge/bin/homebridge.js'),
@@ -65,16 +64,22 @@ async function runBridge(host, storage, version, verify) {
   }
 }
 
-async function smoke(version) {
-  const root = await mkdtemp(join(tmpdir(), 'homebridge-7a-'));
-  try {
-    const source = await createPlugin({
-      packageName, platformAlias, displayName: 'Step 7A Switch', destination: join(root, 'source'),
-    });
-    npm(source, 'install', '--no-save', framework, 'homebridge@' + version);
-    assert.equal(require(join(source, 'node_modules/homebridge/package.json')).version, version);
-    npm(source, 'pack', '--pack-destination', root);
+async function packPlugin(root, name, services, version) {
+  const packageName = 'homebridge-step-7-' + name;
+  const source = await createPlugin({
+    packageName, platformAlias, displayName: 'Step 7 ' + name,
+    destination: join(root, name), services,
+  });
+  npm(source, 'install', '--no-save', framework, 'homebridge@' + version);
+  assert.equal(require(join(source, 'node_modules/homebridge/package.json')).version, version);
+  npm(source, 'pack', '--pack-destination', root);
+  return packageName;
+}
 
+async function smoke(version, name, services, verify) {
+  const root = await mkdtemp(join(tmpdir(), 'homebridge-step-7-'));
+  try {
+    const packageName = await packPlugin(root, name, services, version);
     const host = join(root, 'host');
     const storage = join(root, 'storage');
     await mkdir(host);
@@ -92,43 +97,125 @@ async function smoke(version) {
     `);
     npm(host, 'install', framework, join(root, packageName + '-0.1.0.tgz'), 'homebridge@' + version);
     await writeFile(join(storage, 'config.json'), JSON.stringify({
-      bridge: { name: 'Step 7A Smoke', username: '02:00:00:00:07:0A', pin, port: 0, bind: ['127.0.0.1'] },
+      bridge: { name: 'Step 7 Smoke', username: '02:00:00:00:07:0A', pin, port: 0, bind: ['127.0.0.1'] },
       platforms: [{ platform: platformAlias, accessories: [
-        { id: 'first', name: 'First Switch' },
-        { id: 'second', name: 'Second Switch' },
+        { id: 'first', name: 'First Device' },
+        { id: 'second', name: 'Second Device' },
       ] }],
     }));
 
-    async function switches(request) {
-      const { accessories } = await request('/accessories');
-      const devices = accessories.flatMap(({ aid, services }) =>
-        services.filter(service => service.type === switchType).map(service => ({ aid, service })));
-      assert.equal(devices.length, 2);
-      assert.notEqual(devices[0].aid, devices[1].aid);
-      return devices.map(({ aid, service }) => {
-        assert.equal(service.primary, true);
-        assert.deepEqual(service.characteristics.map(characteristic => characteristic.type), [onType]);
-        const [on] = service.characteristics;
-        return { aid, iid: on.iid, value: on.value };
-      });
+    await verify(callback => runBridge(host, storage, packageName, version, callback), storage);
+    console.log(`Homebridge ${version} passed generated ${name} build, pack and live checks`);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function verifySwitch(run, storage) {
+  async function switches(request) {
+    const { accessories } = await request('/accessories');
+    const devices = accessories.flatMap(({ aid, services }) =>
+      services.filter(service => service.type === switchType).map(service => ({ aid, service })));
+    assert.equal(devices.length, 2);
+    assert.notEqual(devices[0].aid, devices[1].aid);
+    return devices.map(({ aid, service }) => {
+      assert.equal(service.primary, true);
+      assert.deepEqual(service.characteristics.map(characteristic => characteristic.type), [onType]);
+      const [on] = service.characteristics;
+      return { aid, iid: on.iid, value: on.value };
+    });
+  }
+
+  let firstLaunch;
+  await run(async request => {
+    firstLaunch = await switches(request);
+    assert.deepEqual(firstLaunch.map(device => device.value), [0, 0]);
+    const [{ aid, iid }] = firstLaunch;
+    await request('/characteristics', { method: 'PUT', body: JSON.stringify({
+      characteristics: [{ aid, iid, value: true }],
+    }) });
+    assert.deepEqual((await switches(request)).map(device => device.value), [1, 0]);
+  });
+  const cached = JSON.parse(await readFile(join(storage, 'accessories', 'cachedAccessories'), 'utf8'));
+  assert.equal(cached.length, 2);
+  await run(async request => {
+    assert.deepEqual(await switches(request), firstLaunch);
+  });
+}
+
+async function verifyComposite(run) {
+  await run(async request => {
+    const { accessories } = await request('/accessories');
+    const devices = accessories.filter(({ services }) => services.some(service => service.type === 'BC'));
+    assert.equal(devices.length, 2);
+    // Each tuple contains the HAP type, initial value, and a new value if writable.
+    const expected = [
+      ['BC', [
+        ['B0', 0, 1], ['B1', 0], ['B2', 0, 2], ['11', 0], ['12', 0, 18],
+        ['D', 10, 23], ['A7', 0, 1], ['29', 0, 42], ['B6', 0, 1], ['36', 0, 1],
+      ]],
+      ['B7', [['B0', 0, 1], ['AF', 0], ['BF', 0, 1], ['A7', 0, 1], ['28', 0, 1], ['29', 0, 67], ['B6', 0, 1]]],
+      ['B9', [['AA', 0], ['C0', 0], ['C1', -90], ['C2', -90, 12], ['B6', 0, 1]]],
+    ];
+    const reads = [];
+    const writes = [];
+    for (const { aid, services } of devices) {
+      const byType = new Map(services.map(service => [service.type, service]));
+      assert.equal(services.length, 4); // AccessoryInformation and three declared services.
+      for (const [type, characteristics] of expected) {
+        const service = byType.get(type);
+        assert.equal(services.filter(item => item.type === type).length, 1);
+        assert.equal(service.primary === true, type === 'BC');
+        assert.deepEqual(service.characteristics.map(item => item.type).sort(),
+          ['23', ...characteristics.map(([id]) => id)].sort());
+        for (const [characteristicType, initial, next] of characteristics) {
+          const characteristic = service.characteristics.find(item => item.type === characteristicType);
+          const id = { aid, iid: characteristic.iid };
+          assert.equal(characteristic.value, initial);
+          assert.equal(characteristic.perms.includes('pw'), next !== undefined);
+          if (characteristicType === 'B2') assert.deepEqual(characteristic['valid-values'], [0, 1, 2]);
+          reads.push({ ...id, value: initial });
+          if (aid === devices[0].aid && next !== undefined) writes.push({ ...id, value: next });
+        }
+      }
+      assert.deepEqual(byType.get('BC').linked.toSorted(), ['B7', 'B9'].map(type => byType.get(type).iid).sort());
     }
 
-    let firstLaunch;
-    await runBridge(host, storage, version, async request => {
-      firstLaunch = await switches(request);
-      assert.deepEqual(firstLaunch.map(device => device.value), [0, 0]);
-      const [{ aid, iid }] = firstLaunch;
-      await request('/characteristics', { method: 'PUT', body: JSON.stringify({
-        characteristics: [{ aid, iid, value: true }],
-      }) });
-      assert.deepEqual((await switches(request)).map(device => device.value), [1, 0]);
-    });
-    const cached = JSON.parse(await readFile(join(storage, 'accessories', 'cachedAccessories'), 'utf8'));
-    assert.equal(cached.length, 2);
-    await runBridge(host, storage, version, async request => {
-      assert.deepEqual(await switches(request), firstLaunch);
-    });
-    console.log('Homebridge ' + version + ' passed generated plugin build, pack, live GET/SET, and restart');
+    async function verifyReads(expectedValues) {
+      const { characteristics } = await request('/characteristics?id='
+        + expectedValues.map(({ aid, iid }) => `${aid}.${iid}`).join(','));
+      const byId = (left, right) => left.aid - right.aid || left.iid - right.iid;
+      assert.deepEqual(characteristics.toSorted(byId), expectedValues.toSorted(byId));
+    }
+
+    await verifyReads(reads);
+    const changed = new Map();
+    for (const write of writes) {
+      // After each write, verify the peer services and the other device as well.
+      assert.equal(await request('/characteristics', {
+        method: 'PUT', body: JSON.stringify({ characteristics: [write] }),
+      }), undefined);
+      changed.set(`${write.aid}.${write.iid}`, write.value);
+      await verifyReads(reads.map(read => ({
+        ...read, value: changed.get(`${read.aid}.${read.iid}`) ?? read.value,
+      })));
+    }
+  });
+}
+
+async function packStandalones(version) {
+  const root = await mkdtemp(join(tmpdir(), 'homebridge-step-7-standalones-'));
+  try {
+    for (const subtype of ['heat', 'cool', 'heatCool', 'auto']) {
+      await packPlugin(root, 'heater-cooler-' + subtype.toLowerCase(), [{ heaterCooler: {
+        [subtype]: ['lockPhysicalControls', 'rotationSpeed', 'swingMode', 'temperatureDisplayUnits'],
+      } }], version);
+    }
+    await packPlugin(root, 'fanv2', [{ fanv2: [
+      'currentFanState', 'targetFanState', 'lockPhysicalControls', 'rotationDirection', 'rotationSpeed', 'swingMode',
+    ] }], version);
+    await packPlugin(root, 'slat', [{ slat: ['swingMode', 'currentTiltAngle', 'targetTiltAngle'] }], version);
+    console.log(`Homebridge ${version} passed standalone HeaterCooler (four subtypes), Fanv2 and Slat builds and packs`);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -138,8 +225,14 @@ async function main() {
   const versions = process.argv.slice(2);
   assert.ok(versions.length > 0 && versions.every(version => /^2\.\d+\.\d+$/u.test(version)),
     'Supply one or more exact Homebridge 2.x versions');
+  await packStandalones(versions.at(-1));
   for (const version of versions) {
-    await smoke(version);
+    await smoke(version, 'switch', [{ switch: [] }], verifySwitch);
+    await smoke(version, 'composite', [
+      { heaterCooler: { auto: ['lockPhysicalControls', 'rotationSpeed', 'swingMode', 'temperatureDisplayUnits'] } },
+      { fanv2: ['currentFanState', 'targetFanState', 'lockPhysicalControls', 'rotationDirection', 'rotationSpeed', 'swingMode'] },
+      { slat: ['swingMode', 'currentTiltAngle', 'targetTiltAngle'] },
+    ], verifyComposite);
   }
 }
 

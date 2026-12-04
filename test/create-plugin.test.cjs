@@ -28,11 +28,35 @@ test('generation produces an independent Switch project with strict TypeScript',
   assert.deepEqual((await readdir(join(options.destination, 'src'))).sort(), ['index.ts', 'switch.ts']);
 
   const entry = await readFile(join(options.destination, 'src/index.ts'), 'utf8');
-  assert.match(entry, /createAccessory\(\{ implementation: MySwitch, services: \[\{ switch: \[\] \}\] \}\)/);
+  assert.match(entry, /createAccessory\(\{ implementation: MySwitch, services \}\)/);
   const implementation = await readFile(join(options.destination, 'src/switch.ts'), 'utf8');
-  assert.match(implementation, /readonly switch: SwitchHandlers/);
-  assert.match(implementation, /getOn: async \(\).*=> this\.#on/);
-  assert.match(implementation, /setOn: async \(value: boolean\).*=> \{/);
+  assert.equal(implementation, `import type { DeclaredHandlers } from 'homebridge-plugin-framework';
+import type { AccessoryContext, AccessoryLifecycle } from './config.generated.js';
+
+export const services = [{ switch: [] }] as const;
+type Handlers = DeclaredHandlers<typeof services>;
+
+export class MySwitch implements AccessoryLifecycle, Handlers {
+  // Temporary state used only to make the generated accessory functional.
+  // Replace this with communication with the physical device.
+  private readonly state: {
+    switch: {
+      on: Awaited<ReturnType<Handlers['switch']['getOn']>>;
+    };
+  } = {
+    switch: {
+      on: false,
+    },
+  };
+
+  public setup(_context: AccessoryContext): void {}
+
+  public readonly switch: Handlers['switch'] = {
+    getOn: async () => this.state.switch.on,
+    setOn: async (value) => { this.state.switch.on = value; },
+  };
+}
+`);
 
   const manifest = JSON.parse(await readFile(join(options.destination, 'package.json'), 'utf8'));
   assert.equal(manifest.name, options.packageName);
@@ -53,7 +77,19 @@ test('invalid inputs and missing parents leave the filesystem untouched', async 
     [{ packageName: 'homebridge-plugin-framework' }, /reserved/],
     [{ displayName: '  ' }, /Display name/],
     [{ platformAlias: '' }, /Platform alias/],
-    [{ accessoryType: 'Light' }, /only supported accessory/],
+    [{ services: null }, /service declaration/],
+    [{ services: [] }, /service declaration/],
+    [{ services: [{ light: [] }] }, /supported service/],
+    [{ services: [{ switch: [], fanv2: [] }] }, /supported service/],
+    [{ services: [{ switch: ['name'] }] }, /optional characteristics/],
+    [{ services: [{ heaterCooler: [] }] }, /subtype/],
+    [{ services: [{ heaterCooler: { warm: [] } }] }, /subtype/],
+    [{ services: [{ heaterCooler: { heat: [], cool: [] } }] }, /subtype/],
+    [{ services: [{ heaterCooler: { heat: ['heatingThresholdTemperature'] } }] }, /optional characteristics/],
+    [{ services: [{ fanv2: ['swingMode', 'swingMode'] }] }, /optional characteristics/],
+    [{ services: [{ slat: Array(1) }] }, /optional characteristics/],
+    [{ services: [{ slat: [] }, { fanv2: [] }] }, /companion service/],
+    [{ services: [{ heaterCooler: { heat: [] } }, { slat: [] }, { slat: [] }] }, /companion service/],
     [{ destination: root + '/../elsewhere' }, /parent traversal/],
     [{ destination: root + '\\..\\elsewhere' }, /parent traversal/],
     [{ destination: join(root, 'missing', 'plugin') }, { code: 'ENOENT' }],
@@ -101,4 +137,98 @@ test('development CLI creates a project and fails on a second run', async (t) =>
   const retry = spawnSync(process.execPath, args, { encoding: 'utf8' });
   assert.equal(retry.status, 1);
   assert.match(retry.stderr, /EEXIST/);
+});
+
+function handlerNames(source) {
+  return [...source.matchAll(/^    ((?:get|set)\w+):/gm)].map(match => match[1]);
+}
+
+const heaterCoolerRequired = [
+  'getActive', 'setActive', 'getCurrentHeaterCoolerState', 'getTargetHeaterCoolerState',
+  'setTargetHeaterCoolerState', 'getCurrentTemperature',
+];
+const heating = ['getHeatingThresholdTemperature', 'setHeatingThresholdTemperature'];
+const cooling = ['getCoolingThresholdTemperature', 'setCoolingThresholdTemperature'];
+
+for (const [subtype, thresholds, target] of [
+  ['heat', heating, 1], ['cool', cooling, 2], ['heatCool', [...heating, ...cooling], 1], ['auto', [...heating, ...cooling], 0],
+]) {
+  test(`HeaterCooler ${subtype} emits only its required handlers and selected optionals`, async (t) => {
+    const { options } = await fixture(t);
+    const services = [{ heaterCooler: { [subtype]: ['rotationSpeed'] } }];
+    await createPlugin({ ...options, services });
+    const source = await readFile(join(options.destination, 'src/heaterCooler.ts'), 'utf8');
+    assert.deepEqual(handlerNames(source), [
+      ...heaterCoolerRequired, ...thresholds, 'getRotationSpeed', 'setRotationSpeed',
+    ]);
+    assert.ok(source.includes(`      targetHeaterCoolerState: ${target},`));
+    assert.ok(source.includes("targetHeaterCoolerState: Awaited<ReturnType<Handlers['heaterCooler']['getTargetHeaterCoolerState']>>;"));
+    assert.match(source, new RegExp(`\\{ ${subtype}: \\["rotationSpeed"\\] \\}`));
+  });
+}
+
+test('composite keeps service order and overlapping handlers scoped to each service', async (t) => {
+  const { options } = await fixture(t);
+  await createPlugin({ ...options, services: [
+    { heaterCooler: { auto: ['rotationSpeed', 'swingMode'] } },
+    { slat: ['swingMode', 'currentTiltAngle'] },
+    { fanv2: ['rotationSpeed', 'swingMode', 'currentFanState'] },
+  ] });
+  const source = await readFile(join(options.destination, 'src/heaterCooler.ts'), 'utf8');
+  assert.ok(source.includes(
+    'export const services = [{ heaterCooler: { auto: ["rotationSpeed","swingMode"] } }, '
+    + '{ slat: ["swingMode","currentTiltAngle"] }, { fanv2: ["rotationSpeed","swingMode","currentFanState"] }] as const;',
+  ));
+  assert.deepEqual([...source.matchAll(/public readonly (\w+): Handlers\['\w+'\] = \{([\s\S]*?)^  \};/gm)]
+    .map(([, service, body]) => [service, handlerNames(body)]), [
+    ['heaterCooler', [...heaterCoolerRequired, ...heating, ...cooling,
+      'getRotationSpeed', 'setRotationSpeed', 'getSwingMode', 'setSwingMode']],
+    ['slat', ['getCurrentSlatState', 'getSlatType', 'getSwingMode', 'setSwingMode', 'getCurrentTiltAngle']],
+    ['fanv2', ['getActive', 'setActive', 'getRotationSpeed', 'setRotationSpeed',
+      'getSwingMode', 'setSwingMode', 'getCurrentFanState']],
+  ]);
+  assert.match(source, /setup\(_context: AccessoryContext\): void/);
+  assert.match(source, /implements AccessoryLifecycle, Handlers/);
+  assert.ok(source.includes('getSwingMode: async () => this.state.slat.swingMode,'));
+  assert.ok(source.includes('setSwingMode: async (value) => { this.state.slat.swingMode = value; },'));
+  assert.ok(source.includes('getCurrentTiltAngle: async () => -90,'));
+  assert.doesNotMatch(source, /throw new Error|currentTiltAngle:|getName|setName/);
+});
+
+test('development CLI accepts catalog declarations as JSON', async (t) => {
+  const { options } = await fixture(t);
+  const args = [
+    require.resolve('../dist/generate-cli.js'),
+    '--package-name', options.packageName,
+    '--display-name', options.displayName,
+    '--platform-alias', options.platformAlias,
+    '--destination', options.destination,
+    '--services', '[{"fanv2":["currentFanState"]}]',
+  ];
+  execFileSync(process.execPath, args);
+  const source = await readFile(join(options.destination, 'src/fanv2.ts'), 'utf8');
+  assert.deepEqual(handlerNames(source), ['getActive', 'setActive', 'getCurrentFanState']);
+});
+
+test('TypeScript callers can infer ordered service tuples and reject unsupported selections', async (t) => {
+  const { root, options } = await fixture(t);
+  const filename = join(root, 'caller.cts');
+  await writeFile(filename, `
+import { createPlugin } from ${JSON.stringify(require.resolve('../dist/create-plugin.js'))};
+const options = ${JSON.stringify(options)};
+createPlugin({ ...options, services: [
+  { heaterCooler: { heat: [] } }, { fanv2: ['rotationSpeed'] }, { slat: [] },
+] });
+// @ts-expect-error Unsupported optional characteristic
+createPlugin({ ...options, services: [{ switch: ['rotationSpeed'] }] });
+// @ts-expect-error Fanv2 cannot be primary in this composite
+createPlugin({ ...options, services: [{ fanv2: [] }, { slat: [] }] });
+const invalidSubtype = [{ heaterCooler: { heat: [], warm: [] } }] as const;
+// @ts-expect-error Unknown subtype key even on a predeclared selection
+createPlugin({ ...options, services: invalidSubtype });
+`);
+  execFileSync(process.execPath, [
+    require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--skipLibCheck',
+    '--module', 'node16', filename,
+  ]);
 });

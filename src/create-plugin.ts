@@ -1,39 +1,82 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { characteristicCatalog, characteristicHandlerSuffix, parseServices, serviceCatalog } from 'homebridge-plugin-framework';
+import type { CheckServices, Services } from 'homebridge-plugin-framework';
 
-export interface CreatePluginOptions {
+export interface CreatePluginOptions<Selection extends Services = Services> {
   readonly packageName: string;
   readonly displayName: string;
   readonly platformAlias: string;
-  readonly accessoryType?: 'Switch';
+  readonly services?: Selection & CheckServices<NoInfer<Selection>>;
   readonly destination: string;
 }
 
-const pluginSource: string = `import { createAccessory } from './config.generated.js';
-import { MySwitch } from './switch.js';
+function renderSources(declarations: ReturnType<typeof parseServices>): Record<string, string> {
+  const primary = declarations[0].key;
+  const className = `My${serviceCatalog[primary].hapService}`;
+  const selection = declarations.map(({ key, subtype, optional }) => {
+    const list = JSON.stringify(optional);
+    return `{ ${key}: ${subtype === undefined ? list : `{ ${subtype}: ${list} }`} }`;
+  }).join(', ');
 
-export = createAccessory({ implementation: MySwitch, services: [{ switch: [] }] });
-`;
+  const stateTypes: string[] = [];
+  const stateValues: string[] = [];
+  const services = declarations.map(({ key, characteristics, subtypeDefaults }) => {
+    const contract = `Handlers['${key}']`;
+    const types: string[] = [];
+    const values: string[] = [];
+    const handlers: string[] = [];
+    for (const characteristic of characteristics) {
+      const suffix = characteristicHandlerSuffix(characteristic);
+      const { writable, defaultValue } = characteristicCatalog[characteristic];
+      const initialValue = JSON.stringify(subtypeDefaults?.[characteristic] ?? defaultValue);
+      if (writable) {
+        const field = `this.state.${key}.${characteristic}`;
+        types.push(`      ${characteristic}: Awaited<ReturnType<${contract}['get${suffix}']>>;`);
+        values.push(`      ${characteristic}: ${initialValue},`);
+        handlers.push(`    get${suffix}: async () => ${field},`);
+        handlers.push(`    set${suffix}: async (value) => { ${field} = value; },`);
+      } else {
+        handlers.push(`    get${suffix}: async () => ${initialValue},`);
+      }
+    }
+    if (types.length) {
+      stateTypes.push(`    ${key}: {`, ...types, '    };');
+      stateValues.push(`    ${key}: {`, ...values, '    },');
+    }
+    return [`  public readonly ${key}: ${contract} = {`, ...handlers, '  };'].join('\n');
+  });
+  const state = stateTypes.length ? [
+    '  // Temporary state used only to make the generated accessory functional.',
+    '  // Replace this with communication with the physical device.',
+    '  private readonly state: {', ...stateTypes, '  } = {', ...stateValues, '  };', '', '',
+  ].join('\n') : '';
 
-const switchSource: string = `import type { SwitchHandlers, SwitchService } from 'homebridge-plugin-framework';
+  return {
+    'src/index.ts': `import { createAccessory } from './config.generated.js';
+import { ${className}, services } from './${primary}.js';
+
+export = createAccessory({ implementation: ${className}, services });
+`,
+    [`src/${primary}.ts`]: `import type { DeclaredHandlers } from 'homebridge-plugin-framework';
 import type { AccessoryContext, AccessoryLifecycle } from './config.generated.js';
 
-export class MySwitch implements AccessoryLifecycle, SwitchService {
-  #on: boolean = false;
+export const services = [${selection}] as const;
+type Handlers = DeclaredHandlers<typeof services>;
 
-  public setup(_context: AccessoryContext): void {}
+export class ${className} implements AccessoryLifecycle, Handlers {
+${state}  public setup(_context: AccessoryContext): void {}
 
-  public readonly switch: SwitchHandlers = {
-    getOn: async (): Promise<boolean> => this.#on,
-    setOn: async (value: boolean): Promise<void> => {
-      this.#on = value;
-    },
+${services.join('\n\n')}
+}
+`,
   };
 }
-`;
 
-export async function createPlugin(options: CreatePluginOptions): Promise<string> {
-  const { packageName, displayName, platformAlias, accessoryType = 'Switch', destination } = options;
+export async function createPlugin<const Selection extends Services>(
+  options: CreatePluginOptions<Selection>,
+): Promise<string> {
+  const { packageName, displayName, platformAlias, services = [{ switch: [] }], destination } = options;
   if (typeof packageName !== 'string' || packageName.length > 214
     || !/^homebridge-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(packageName)
     || packageName.trim() !== packageName) {
@@ -47,9 +90,6 @@ export async function createPlugin(options: CreatePluginOptions): Promise<string
   }
   if (typeof platformAlias !== 'string' || !platformAlias.trim() || platformAlias !== platformAlias.trim()) {
     throw new Error('Platform alias must be non-empty and have no surrounding whitespace');
-  }
-  if (accessoryType !== 'Switch') {
-    throw new Error('Switch is the only supported accessory type');
   }
   if (typeof destination !== 'string' || !destination.trim() || destination.includes('\0')
     || destination.split(/[\\/]/u).includes('..')) {
@@ -102,8 +142,7 @@ export async function createPlugin(options: CreatePluginOptions): Promise<string
     'config.schema.json': JSON.stringify(schema, null, 2) + '\n',
     'tsconfig.json': JSON.stringify(tsconfig, null, 2) + '\n',
     '.gitignore': 'node_modules/\ndist/\n/src/config.generated.ts\n',
-    'src/index.ts': pluginSource,
-    'src/switch.ts': switchSource,
+    ...renderSources(parseServices(services)),
   };
 
   const output: string = resolve(destination);
