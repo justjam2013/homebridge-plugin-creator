@@ -1,0 +1,15 @@
+{
+  "pluginAlias": "PluginCreator",
+  "pluginType": "platform",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string",
+        "default": "Plugin Creator"
+      }
+    }
+  }
+}
