@@ -90,8 +90,6 @@ test('invalid inputs and missing parents leave the filesystem untouched', async 
     [{ services: [{ heaterCooler: { heat: ['heatingThresholdTemperature'] } }] }, /optional characteristics/],
     [{ services: [{ fanv2: ['swingMode', 'swingMode'] }] }, /optional characteristics/],
     [{ services: [{ slat: Array(1) }] }, /optional characteristics/],
-    [{ services: [{ slat: [] }, { fanv2: [] }] }, /companion service/],
-    [{ services: [{ heaterCooler: { heat: [] } }, { slat: [] }, { slat: [] }] }, /companion service/],
     [{ destination: root + '/../elsewhere' }, /parent traversal/],
     [{ destination: root + '\\..\\elsewhere' }, /parent traversal/],
     [{ destination: join(root, 'missing', 'plugin') }, { code: 'ENOENT' }],
@@ -172,22 +170,24 @@ for (const [subtype, thresholds, target] of [
 test('composite keeps service order and overlapping handlers scoped to each service', async (t) => {
   const { options } = await fixture(t);
   await createPlugin({ ...options, services: [
+    { fanv2: ['rotationSpeed', 'swingMode', 'currentFanState'] },
     { heaterCooler: { auto: ['rotationSpeed', 'swingMode'] } },
     { slat: ['swingMode', 'currentTiltAngle'] },
-    { fanv2: ['rotationSpeed', 'swingMode', 'currentFanState'] },
   ] });
   const source = await readFile(join(options.destination, 'src/heaterCooler.ts'), 'utf8');
+  const index = await readFile(join(options.destination, 'src/index.ts'), 'utf8');
+  assert.match(index, /import \{ MyHeaterCooler, services \} from '.\/heaterCooler\.js'/);
   assert.ok(source.includes(
-    'export const services = [{ heaterCooler: { auto: ["rotationSpeed","swingMode"] } }, '
-    + '{ slat: ["swingMode","currentTiltAngle"] }, { fanv2: ["rotationSpeed","swingMode","currentFanState"] }] as const;',
+    'export const services = [{ fanv2: ["rotationSpeed","swingMode","currentFanState"] }, '
+    + '{ heaterCooler: { auto: ["rotationSpeed","swingMode"] } }, { slat: ["swingMode","currentTiltAngle"] }] as const;',
   ));
   assert.deepEqual([...source.matchAll(/public readonly (\w+): ServiceUpdates\['\w+'\] = createServiceHandlers\(services, '\w+', \{([\s\S]*?)^  \}\);/gm)]
     .map(([, service, body]) => [service, handlerNames(body)]), [
+    ['fanv2', ['getActive', 'setActive', 'getRotationSpeed', 'setRotationSpeed',
+      'getSwingMode', 'setSwingMode', 'getCurrentFanState']],
     ['heaterCooler', [...heaterCoolerRequired, ...heating, ...cooling,
       'getRotationSpeed', 'setRotationSpeed', 'getSwingMode', 'setSwingMode']],
     ['slat', ['getCurrentSlatState', 'getSlatType', 'getSwingMode', 'setSwingMode', 'getCurrentTiltAngle']],
-    ['fanv2', ['getActive', 'setActive', 'getRotationSpeed', 'setRotationSpeed',
-      'getSwingMode', 'setSwingMode', 'getCurrentFanState']],
   ]);
   assert.match(source, /setup\(_context: AccessoryContext\): void/);
   assert.match(source, /implements AccessoryLifecycle, ServiceUpdates/);
@@ -195,6 +195,24 @@ test('composite keeps service order and overlapping handlers scoped to each serv
   assert.match(source, /setSwingMode: async \(value: .*\): Promise<void> => \{ this.state.slat.swingMode = value; \},/);
   assert.match(source, /getCurrentTiltAngle: async \(\): Promise<.*> => -90,/);
   assert.doesNotMatch(source, /throw new Error|currentTiltAngle:|getName|setName|\.update[A-Z]/);
+});
+
+test('repeated services generate distinct state and per-instance handler types', async (t) => {
+  const { options } = await fixture(t);
+  await createPlugin({ ...options, services: [
+    { fanv2: ['rotationSpeed'] }, { switch: [] }, { heaterCooler: { heat: [] } },
+    { slat: [] }, { fanv2: ['currentFanState'] }, { switch: [] },
+  ] });
+  const source = await readFile(join(options.destination, 'src/switch.ts'), 'utf8');
+  for (const key of ['switch1', 'switch2', 'fanv21', 'fanv22']) {
+    assert.ok(source.includes(`public readonly ${key}: ServiceUpdates['${key}'] = createServiceHandlers(services, '${key}'`));
+    assert.ok(source.includes(`    ${key}: {`));
+  }
+  assert.match(source, /this.state.switch1.on = value/);
+  assert.match(source, /this.state.switch2.on = value/);
+  assert.match(source, /this.state.fanv21.rotationSpeed = value/);
+  assert.doesNotMatch(source, /this.state.fanv22.rotationSpeed|Handlers\['fanv21'\]\['getCurrentFanState'\]/);
+  assert.match(source, /Handlers\['fanv22'\]\['getCurrentFanState'\]/);
 });
 
 test('development CLI accepts catalog declarations as JSON', async (t) => {
@@ -221,9 +239,10 @@ const options = ${JSON.stringify(options)};
 createPlugin({ ...options, services: [
   { heaterCooler: { heat: [] } }, { fanv2: ['rotationSpeed'] }, { slat: [] },
 ] });
+createPlugin({ ...options, services: [{ switch: [] }, { heaterCooler: { heat: [] } }, { switch: [] }] });
+createPlugin({ ...options, services: [{ heaterCooler: { heat: [] } }, { switch: [] }] });
 // @ts-expect-error Unsupported optional characteristic
 createPlugin({ ...options, services: [{ switch: ['rotationSpeed'] }] });
-// @ts-expect-error Fanv2 cannot be primary in this composite
 createPlugin({ ...options, services: [{ fanv2: [] }, { slat: [] }] });
 const invalidSubtype = [{ heaterCooler: { heat: [], warm: [] } }] as const;
 // @ts-expect-error Unknown subtype key even on a predeclared selection

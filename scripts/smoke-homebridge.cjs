@@ -156,18 +156,20 @@ async function verifyComposite(run) {
       ]],
       ['B7', [['B0', 0, 1], ['AF', 0], ['BF', 0, 1], ['A7', 0, 1], ['28', 0, 1], ['29', 0, 67], ['B6', 0, 1]]],
       ['B9', [['AA', 0], ['C0', 0], ['C1', -90], ['C2', -90, 12], ['B6', 0, 1]]],
+      [switchType, [[onType, 0, 1]]],
     ];
     const reads = [];
     const writes = [];
     for (const { aid, services } of devices) {
       const byType = new Map(services.map(service => [service.type, service]));
-      assert.equal(services.length, 4); // AccessoryInformation and three declared services.
+      assert.equal(services.length, 5); // AccessoryInformation and four declared services.
       for (const [type, characteristics] of expected) {
         const service = byType.get(type);
         assert.equal(services.filter(item => item.type === type).length, 1);
         assert.equal(service.primary === true, type === 'BC');
+        if (type !== 'BC') assert.equal(service.linked?.length ?? 0, 0);
         assert.deepEqual(service.characteristics.map(item => item.type).sort(),
-          ['23', ...characteristics.map(([id]) => id)].sort());
+          [...(type === switchType ? [] : ['23']), ...characteristics.map(([id]) => id)].sort());
         for (const [characteristicType, initial, next] of characteristics) {
           const characteristic = service.characteristics.find(item => item.type === characteristicType);
           const id = { aid, iid: characteristic.iid };
@@ -203,6 +205,56 @@ async function verifyComposite(run) {
   });
 }
 
+async function verifyRepeated(run) {
+  async function read(request) {
+    const { accessories } = await request('/accessories');
+    const devices = accessories.filter(({ services }) => services.some(service => service.type === 'BC'));
+    assert.equal(devices.length, 2);
+    return devices.map(({ aid, services }) => {
+      const heaters = services.filter(service => service.type === 'BC');
+      assert.equal(heaters.length, 2);
+      const [heater, secondHeater] = heaters;
+      const fans = services.filter(service => service.type === 'B7');
+      const slats = services.filter(service => service.type === 'B9');
+      const switches = services.filter(service => service.type === switchType);
+      assert.equal(fans.length, 2);
+      assert.equal(slats.length, 1);
+      assert.equal(switches.length, 2);
+      assert.deepEqual(services.filter(service => service.primary).map(service => service.iid), [switches[0].iid]);
+      assert.deepEqual(heater.linked.toSorted(), [...fans, ...slats].map(service => service.iid).toSorted());
+      for (const service of [secondHeater, ...switches, ...fans, ...slats]) {
+        assert.equal(service.linked?.length ?? 0, 0);
+      }
+      assert.deepEqual(fans.map(service => service.characteristics.map(item => item.type).sort()),
+        [['23', '29', 'B0'], ['23', 'AF', 'B0']]);
+      const onCharacteristics = switches.map(service => {
+        assert.deepEqual(service.characteristics.map(item => item.type), [onType]);
+        const [on] = service.characteristics;
+        return { aid, serviceIid: service.iid, iid: on.iid, value: on.value };
+      });
+      const identities = services.map(({ iid, type, characteristics }) => ({
+        iid, type, characteristics: characteristics.map(item => item.iid),
+      }));
+      return { aid, onCharacteristics, identities };
+    });
+  }
+
+  let firstLaunch;
+  await run(async request => {
+    firstLaunch = await read(request);
+    const values = devices => devices.flatMap(device => device.onCharacteristics.map(item => item.value));
+    assert.deepEqual(values(firstLaunch), [0, 0, 0, 0]);
+    const { aid, iid } = firstLaunch[0].onCharacteristics[1];
+    await request('/characteristics', { method: 'PUT', body: JSON.stringify({
+      characteristics: [{ aid, iid, value: true }],
+    }) });
+    assert.deepEqual(values(await read(request)), [0, 1, 0, 0]);
+  });
+  await run(async request => {
+    assert.deepEqual(await read(request), firstLaunch);
+  });
+}
+
 async function packStandalones(version) {
   const root = await mkdtemp(join(tmpdir(), 'homebridge-step-7-standalones-'));
   try {
@@ -229,10 +281,15 @@ async function main() {
   for (const version of versions) {
     await smoke(version, 'switch', [{ switch: [] }], verifySwitch);
     await smoke(version, 'composite', [
-      { heaterCooler: { auto: ['lockPhysicalControls', 'rotationSpeed', 'swingMode', 'temperatureDisplayUnits'] } },
       { fanv2: ['currentFanState', 'targetFanState', 'lockPhysicalControls', 'rotationDirection', 'rotationSpeed', 'swingMode'] },
       { slat: ['swingMode', 'currentTiltAngle', 'targetTiltAngle'] },
+      { heaterCooler: { auto: ['lockPhysicalControls', 'rotationSpeed', 'swingMode', 'temperatureDisplayUnits'] } },
+      { switch: [] },
     ], verifyComposite);
+    await smoke(version, 'repeated', [
+      { switch: [] }, { fanv2: ['rotationSpeed'] }, { heaterCooler: { heat: [] } },
+      { slat: [] }, { switch: [] }, { heaterCooler: { cool: [] } }, { fanv2: ['currentFanState'] },
+    ], verifyRepeated);
   }
 }
 

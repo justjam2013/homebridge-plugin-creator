@@ -12,7 +12,8 @@ export interface CreatePluginOptions<Selection extends Services = Services> {
 }
 
 function renderSources(declarations: ReturnType<typeof parseServices>): Record<string, string> {
-  const primary = declarations[0].key;
+  const companionKeys = new Set<keyof typeof serviceCatalog>(declarations.flatMap(({ key }) => serviceCatalog[key].companions));
+  const primary = declarations.find(({ key }) => !companionKeys.has(key))!.key;
   const className = `My${serviceCatalog[primary].hapService}`;
   const selection = declarations.map(({ key, subtype, optional }) => {
     const list = JSON.stringify(optional);
@@ -21,7 +22,7 @@ function renderSources(declarations: ReturnType<typeof parseServices>): Record<s
 
   const stateTypes: string[] = [];
   const stateValues: string[] = [];
-  const services = declarations.map(({ key, characteristics, subtypeDefaults }) => {
+  const services = declarations.map(({ instanceKey: key, characteristics, subtypeDefaults }) => {
     const contract: string = `Handlers['${key}']`;
     const updates: string = `ServiceUpdates['${key}']`;
     const types: string[] = [];
