@@ -30,13 +30,15 @@ test('generation produces an independent Switch project with strict TypeScript',
   const entry = await readFile(join(options.destination, 'src/index.ts'), 'utf8');
   assert.match(entry, /createAccessory\(\{ implementation: MySwitch, services \}\)/);
   const implementation = await readFile(join(options.destination, 'src/switch.ts'), 'utf8');
-  assert.equal(implementation, `import type { DeclaredHandlers } from 'homebridge-plugin-framework';
+  assert.equal(implementation, `import { createServiceHandlers } from 'homebridge-plugin-framework';
+import type { DeclaredHandlers, DeclaredServiceUpdates } from 'homebridge-plugin-framework';
 import type { AccessoryContext, AccessoryLifecycle } from './config.generated.js';
 
 export const services = [{ switch: [] }] as const;
 type Handlers = DeclaredHandlers<typeof services>;
+type ServiceUpdates = DeclaredServiceUpdates<typeof services>;
 
-export class MySwitch implements AccessoryLifecycle, Handlers {
+export class MySwitch implements AccessoryLifecycle, ServiceUpdates {
   // Temporary state used only to make the generated accessory functional.
   // Replace this with communication with the physical device.
   private readonly state: {
@@ -51,10 +53,10 @@ export class MySwitch implements AccessoryLifecycle, Handlers {
 
   public setup(_context: AccessoryContext): void {}
 
-  public readonly switch: Handlers['switch'] = {
-    getOn: async () => this.state.switch.on,
-    setOn: async (value) => { this.state.switch.on = value; },
-  };
+  public readonly switch: ServiceUpdates['switch'] = createServiceHandlers(services, 'switch', {
+    getOn: async (): Promise<Awaited<ReturnType<Handlers['switch']['getOn']>>> => this.state.switch.on,
+    setOn: async (value: Awaited<ReturnType<Handlers['switch']['getOn']>>): Promise<void> => { this.state.switch.on = value; },
+  });
 }
 `);
 
@@ -179,7 +181,7 @@ test('composite keeps service order and overlapping handlers scoped to each serv
     'export const services = [{ heaterCooler: { auto: ["rotationSpeed","swingMode"] } }, '
     + '{ slat: ["swingMode","currentTiltAngle"] }, { fanv2: ["rotationSpeed","swingMode","currentFanState"] }] as const;',
   ));
-  assert.deepEqual([...source.matchAll(/public readonly (\w+): Handlers\['\w+'\] = \{([\s\S]*?)^  \};/gm)]
+  assert.deepEqual([...source.matchAll(/public readonly (\w+): ServiceUpdates\['\w+'\] = createServiceHandlers\(services, '\w+', \{([\s\S]*?)^  \}\);/gm)]
     .map(([, service, body]) => [service, handlerNames(body)]), [
     ['heaterCooler', [...heaterCoolerRequired, ...heating, ...cooling,
       'getRotationSpeed', 'setRotationSpeed', 'getSwingMode', 'setSwingMode']],
@@ -188,11 +190,11 @@ test('composite keeps service order and overlapping handlers scoped to each serv
       'getSwingMode', 'setSwingMode', 'getCurrentFanState']],
   ]);
   assert.match(source, /setup\(_context: AccessoryContext\): void/);
-  assert.match(source, /implements AccessoryLifecycle, Handlers/);
-  assert.ok(source.includes('getSwingMode: async () => this.state.slat.swingMode,'));
-  assert.ok(source.includes('setSwingMode: async (value) => { this.state.slat.swingMode = value; },'));
-  assert.ok(source.includes('getCurrentTiltAngle: async () => -90,'));
-  assert.doesNotMatch(source, /throw new Error|currentTiltAngle:|getName|setName/);
+  assert.match(source, /implements AccessoryLifecycle, ServiceUpdates/);
+  assert.match(source, /getSwingMode: async \(\): Promise<.*> => this.state.slat.swingMode,/);
+  assert.match(source, /setSwingMode: async \(value: .*\): Promise<void> => \{ this.state.slat.swingMode = value; \},/);
+  assert.match(source, /getCurrentTiltAngle: async \(\): Promise<.*> => -90,/);
+  assert.doesNotMatch(source, /throw new Error|currentTiltAngle:|getName|setName|\.update[A-Z]/);
 });
 
 test('development CLI accepts catalog declarations as JSON', async (t) => {

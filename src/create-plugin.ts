@@ -22,7 +22,8 @@ function renderSources(declarations: ReturnType<typeof parseServices>): Record<s
   const stateTypes: string[] = [];
   const stateValues: string[] = [];
   const services = declarations.map(({ key, characteristics, subtypeDefaults }) => {
-    const contract = `Handlers['${key}']`;
+    const contract: string = `Handlers['${key}']`;
+    const updates: string = `ServiceUpdates['${key}']`;
     const types: string[] = [];
     const values: string[] = [];
     const handlers: string[] = [];
@@ -30,21 +31,23 @@ function renderSources(declarations: ReturnType<typeof parseServices>): Record<s
       const suffix = characteristicHandlerSuffix(characteristic);
       const { writable, defaultValue } = characteristicCatalog[characteristic];
       const initialValue = JSON.stringify(subtypeDefaults?.[characteristic] ?? defaultValue);
+      const valueType: string = `Awaited<ReturnType<${contract}['get${suffix}']>>`;
+      const get: string = `    get${suffix}: async (): Promise<${valueType}> => `;
       if (writable) {
         const field = `this.state.${key}.${characteristic}`;
-        types.push(`      ${characteristic}: Awaited<ReturnType<${contract}['get${suffix}']>>;`);
+        types.push(`      ${characteristic}: ${valueType};`);
         values.push(`      ${characteristic}: ${initialValue},`);
-        handlers.push(`    get${suffix}: async () => ${field},`);
-        handlers.push(`    set${suffix}: async (value) => { ${field} = value; },`);
+        handlers.push(`${get}${field},`);
+        handlers.push(`    set${suffix}: async (value: ${valueType}): Promise<void> => { ${field} = value; },`);
       } else {
-        handlers.push(`    get${suffix}: async () => ${initialValue},`);
+        handlers.push(`${get}${initialValue},`);
       }
     }
     if (types.length) {
       stateTypes.push(`    ${key}: {`, ...types, '    };');
       stateValues.push(`    ${key}: {`, ...values, '    },');
     }
-    return [`  public readonly ${key}: ${contract} = {`, ...handlers, '  };'].join('\n');
+    return [`  public readonly ${key}: ${updates} = createServiceHandlers(services, '${key}', {`, ...handlers, '  });'].join('\n');
   });
   const state = stateTypes.length ? [
     '  // Temporary state used only to make the generated accessory functional.',
@@ -58,13 +61,15 @@ import { ${className}, services } from './${primary}.js';
 
 export = createAccessory({ implementation: ${className}, services });
 `,
-    [`src/${primary}.ts`]: `import type { DeclaredHandlers } from 'homebridge-plugin-framework';
+    [`src/${primary}.ts`]: `import { createServiceHandlers } from 'homebridge-plugin-framework';
+import type { DeclaredHandlers, DeclaredServiceUpdates } from 'homebridge-plugin-framework';
 import type { AccessoryContext, AccessoryLifecycle } from './config.generated.js';
 
 export const services = [${selection}] as const;
 type Handlers = DeclaredHandlers<typeof services>;
+type ServiceUpdates = DeclaredServiceUpdates<typeof services>;
 
-export class ${className} implements AccessoryLifecycle, Handlers {
+export class ${className} implements AccessoryLifecycle, ServiceUpdates {
 ${state}  public setup(_context: AccessoryContext): void {}
 
 ${services.join('\n\n')}
