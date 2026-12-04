@@ -1,19 +1,29 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { characteristicCatalog, characteristicHandlerSuffix, parseServices, serviceCatalog } from 'homebridge-plugin-framework';
+import { characteristicCatalog, characteristicHandlerSuffix, parseServices, planServiceTopology, serviceCatalog } from 'homebridge-plugin-framework';
 import type { CheckServices, Services } from 'homebridge-plugin-framework';
 
-export interface CreatePluginOptions<Selection extends Services = Services> {
+import { renderDeviceSchema } from './device-schema.js';
+import type { DeviceConfiguration } from './device-schema.js';
+
+export interface PluginDefinition<Selection extends Services = Services> {
   readonly packageName: string;
   readonly displayName: string;
   readonly platformAlias: string;
   readonly services?: Selection & CheckServices<NoInfer<Selection>>;
+  readonly devices?: DeviceConfiguration;
+}
+
+export interface CreatePluginOptions<Selection extends Services = Services> extends PluginDefinition<Selection> {
   readonly destination: string;
 }
 
 function renderSources(declarations: ReturnType<typeof parseServices>): Record<string, string> {
-  const companionKeys = new Set<keyof typeof serviceCatalog>(declarations.flatMap(({ key }) => serviceCatalog[key].companions));
-  const primary = declarations.find(({ key }) => !companionKeys.has(key))!.key;
+  const { primaryIndex } = planServiceTopology(declarations);
+  const primary = declarations[primaryIndex]?.key;
+  if (!primary) {
+    throw new Error('Select at least one eligible primary service');
+  }
   const className = `My${serviceCatalog[primary].hapService}`;
   const selection = declarations.map(({ key, subtype, optional }) => {
     const list = JSON.stringify(optional);
@@ -79,10 +89,14 @@ ${services.join('\n\n')}
   };
 }
 
-export async function createPlugin<const Selection extends Services>(
-  options: CreatePluginOptions<Selection>,
-): Promise<string> {
-  const { packageName, displayName, platformAlias, services = [{ switch: [] }], destination } = options;
+export function renderPlugin(options: {
+  readonly packageName: unknown;
+  readonly displayName: unknown;
+  readonly platformAlias: unknown;
+  readonly services?: unknown;
+  readonly devices?: unknown;
+}, requireFirstPrimary = false): { packageName: string; files: Readonly<Record<string, string>> } {
+  const { packageName, displayName, platformAlias, services = [{ switch: [] }], devices } = options;
   if (typeof packageName !== 'string' || packageName.length > 214
     || !/^homebridge-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(packageName)
     || packageName.trim() !== packageName) {
@@ -91,16 +105,17 @@ export async function createPlugin<const Selection extends Services>(
   if (packageName === 'homebridge-plugin-framework') {
     throw new Error('Package name is reserved for the framework dependency');
   }
-  if (typeof displayName !== 'string' || !displayName.trim()) {
+  if (typeof displayName !== 'string' || !displayName.trim() || displayName.length > 200) {
     throw new Error('Display name must be non-empty');
   }
-  if (typeof platformAlias !== 'string' || !platformAlias.trim() || platformAlias !== platformAlias.trim()) {
+  if (typeof platformAlias !== 'string' || !platformAlias.trim() || platformAlias !== platformAlias.trim() || platformAlias.length > 200) {
     throw new Error('Platform alias must be non-empty and have no surrounding whitespace');
   }
-  if (typeof destination !== 'string' || !destination.trim() || destination.includes('\0')
-    || destination.split(/[\\/]/u).includes('..')) {
-    throw new Error('Destination must name a new directory without parent traversal');
+  const declarations = parseServices(services);
+  if (requireFirstPrimary && planServiceTopology(declarations).primaryIndex !== 0) {
+    throw new Error('The selected primary service would be linked as a companion. Choose a different primary service.');
   }
+  const deviceSchema = devices === undefined ? undefined : renderDeviceSchema(devices);
 
   const packageJson = {
     name: packageName,
@@ -122,11 +137,14 @@ export async function createPlugin<const Selection extends Services>(
   const schema = {
     pluginAlias: platformAlias,
     pluginType: 'platform',
+    ...(deviceSchema && { deviceConfiguration: deviceSchema.deviceConfiguration }),
     schema: {
       type: 'object',
       additionalProperties: false,
+      ...(deviceSchema?.required && { required: deviceSchema.required }),
       properties: {
         name: { title: 'Name', type: 'string', default: displayName.trim() },
+        ...deviceSchema?.properties,
       },
     },
   };
@@ -148,9 +166,22 @@ export async function createPlugin<const Selection extends Services>(
     'config.schema.json': JSON.stringify(schema, null, 2) + '\n',
     'tsconfig.json': JSON.stringify(tsconfig, null, 2) + '\n',
     '.gitignore': 'node_modules/\ndist/\n/src/config.generated.ts\n',
-    ...renderSources(parseServices(services)),
+    ...renderSources(declarations),
   };
 
+  return { packageName, files };
+}
+
+export async function createPlugin<const Selection extends Services>(
+  options: CreatePluginOptions<Selection>,
+): Promise<string> {
+  const { destination } = options;
+  if (typeof destination !== 'string' || !destination.trim() || destination.includes('\0')
+    || destination.split(/[\\/]/u).includes('..')) {
+    throw new Error('Destination must name a new directory without parent traversal');
+  }
+
+  const { files } = renderPlugin(options);
   const output: string = resolve(destination);
   const directory: string = join(await realpath(dirname(output)), basename(output));
   // A single non-recursive mkdir reserves the destination, including against concurrent calls.

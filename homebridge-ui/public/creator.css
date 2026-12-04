@@ -1,0 +1,27 @@
+#creator { display: grid; gap: .65rem; padding: .25rem; }
+#creator details { border: 1px solid currentColor; border-radius: .45rem; min-width: 0; }
+#creator summary { cursor: pointer; padding: .8rem; font-weight: 650; }
+#creator .section, #creator .fields { padding: 0 .8rem .8rem; }
+#creator .fields { display: grid; gap: .65rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+#creator label { display: grid; gap: .2rem; min-width: 0; }
+#creator .check { display: flex; align-items: center; gap: .4rem; }
+#creator [hidden] { display: none !important; }
+#creator input:not([type=checkbox]), #creator select, #creator button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  padding: .36rem .55rem;
+  border-radius: .3rem;
+  max-width: 100%;
+}
+#creator select option { color: CanvasText; background: Canvas; }
+#creator button { cursor: pointer; width: fit-content; }
+#creator button:disabled { opacity: .55; cursor: default; }
+#creator #download { color: AccentColorText; background: AccentColor; }
+#creator fieldset { min-width: 0; margin: 0 0 .75rem; padding: .65rem; border: 1px solid currentColor; border-radius: .35rem; }
+#creator legend { float: none; width: auto; padding: 0 .25rem; margin: 0; font-size: 1rem; }
+#creator p { margin: .55rem 0; }
+#creator .actions { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; }
+#creator #status[data-error] { font-weight: 650; }
+#creator #companion-choices { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: .65rem; }

@@ -64,11 +64,11 @@ async function runBridge(host, storage, packageName, version, verify) {
   }
 }
 
-async function packPlugin(root, name, services, version) {
+async function packPlugin(root, name, services, version, devices) {
   const packageName = 'homebridge-step-7-' + name;
   const source = await createPlugin({
     packageName, platformAlias, displayName: 'Step 7 ' + name,
-    destination: join(root, name), services,
+    destination: join(root, name), services, devices,
   });
   npm(source, 'install', '--no-save', framework, 'homebridge@' + version);
   assert.equal(require(join(source, 'node_modules/homebridge/package.json')).version, version);
@@ -76,10 +76,13 @@ async function packPlugin(root, name, services, version) {
   return packageName;
 }
 
-async function smoke(version, name, services, verify) {
+async function smoke(version, name, services, verify, mode = 'multiple') {
   const root = await mkdtemp(join(tmpdir(), 'homebridge-step-7-'));
   try {
-    const packageName = await packPlugin(root, name, services, version);
+    const packageName = await packPlugin(root, name, services, version, {
+      mode,
+      fields: [{ name: 'channel', type: 'integer', required: true, minimum: 1, default: 2 }],
+    });
     const host = join(root, 'host');
     const storage = join(root, 'storage');
     await mkdir(host);
@@ -96,12 +99,12 @@ async function smoke(version, name, services, verify) {
       };
     `);
     npm(host, 'install', framework, join(root, packageName + '-0.1.0.tgz'), 'homebridge@' + version);
+    const firstDevice = { id: 'first', name: 'First Device' };
     await writeFile(join(storage, 'config.json'), JSON.stringify({
       bridge: { name: 'Step 7 Smoke', username: '02:00:00:00:07:0A', pin, port: 0, bind: ['127.0.0.1'] },
-      platforms: [{ platform: platformAlias, accessories: [
-        { id: 'first', name: 'First Device' },
-        { id: 'second', name: 'Second Device' },
-      ] }],
+      platforms: [{ platform: platformAlias, ...(mode === 'single'
+        ? { device: firstDevice }
+        : { accessories: [firstDevice, { id: 'second', name: 'Second Device', channel: 3 }] }) }],
     }));
 
     await verify(callback => runBridge(host, storage, packageName, version, callback), storage);
@@ -109,6 +112,28 @@ async function smoke(version, name, services, verify) {
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+}
+
+async function verifySingle(run, storage) {
+  async function identity(request) {
+    const { accessories } = await request('/accessories');
+    const devices = accessories.flatMap(({ aid, services }) =>
+      services.filter(service => service.type === switchType).map(service => ({ aid, iid: service.iid })));
+    assert.equal(devices.length, 1);
+    return devices[0];
+  }
+
+  let first;
+  await run(async request => { first = await identity(request); });
+  const cachePath = join(storage, 'accessories', 'cachedAccessories');
+  const [before] = JSON.parse(await readFile(cachePath, 'utf8'));
+  const configPath = join(storage, 'config.json');
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
+  config.platforms[0].device.name = 'Renamed Device';
+  await writeFile(configPath, JSON.stringify(config));
+  await run(async request => assert.deepEqual(await identity(request), first));
+  const [after] = JSON.parse(await readFile(cachePath, 'utf8'));
+  assert.equal(after.UUID, before.UUID);
 }
 
 async function verifySwitch(run, storage) {
@@ -279,6 +304,7 @@ async function main() {
     'Supply one or more exact Homebridge 2.x versions');
   await packStandalones(versions.at(-1));
   for (const version of versions) {
+    await smoke(version, 'single', [{ switch: [] }], verifySingle, 'single');
     await smoke(version, 'switch', [{ switch: [] }], verifySwitch);
     await smoke(version, 'composite', [
       { fanv2: ['currentFanState', 'targetFanState', 'lockPhysicalControls', 'rotationDirection', 'rotationSpeed', 'swingMode'] },

@@ -16,10 +16,14 @@
     "dist/index.js",
     "dist/index.d.ts",
     "dist/creator",
+    "dist/create-plugin.js",
+    "dist/device-schema.js",
+    "dist/ui-server.mjs",
+    "homebridge-ui",
     "config.schema.json"
   ],
   "scripts": {
-    "build": "npm run generate:config && tsc -p tsconfig.json",
+    "build": "npm run generate:config && tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('dist/ui-client.mjs', 'homebridge-ui/public/creator.js')\"",
     "test": "npm run build && node --test",
     "prepack": "npm run build",
     "generate:config": "homebridge-generate-config src/index.ts src/creator/config.generated.ts",
@@ -34,6 +38,8 @@
     "typescript": "~5.9.3"
   },
   "dependencies": {
+    "@homebridge/plugin-ui-utils": "2.3.1",
+    "fflate": "0.8.2",
     "homebridge-plugin-framework": "file:vendor/homebridge-plugin-framework-0.1.0.tgz"
   },
   "keywords": [
@@ -41,5 +47,8 @@
   ],
   "engines": {
     "node": "^22.12.0 || ^24 || ^26"
-  }
+  },
+  "bundleDependencies": [
+    "homebridge-plugin-framework"
+  ]
 }

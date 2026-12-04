@@ -1,0 +1,60 @@
+<link rel="stylesheet" href="./creator.css">
+<script type="module" src="./creator.js"></script>
+<form id="creator" aria-label="Create a Homebridge plugin">
+  <details open>
+    <summary>Plugin details</summary>
+    <div class="fields">
+      <label>Package name
+        <input id="package-name" required maxlength="214" pattern="homebridge-[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="homebridge-my-plugin">
+      </label>
+      <label>Display name
+        <input id="display-name" required maxlength="200" placeholder="My Plugin">
+      </label>
+      <label>Platform alias
+        <input id="platform-alias" required maxlength="200" placeholder="MyPlugin">
+      </label>
+    </div>
+  </details>
+  <details>
+    <summary>Services</summary>
+    <div class="section">
+      <div id="services"></div>
+      <fieldset id="companion-services" hidden>
+        <legend>Companion Services</legend>
+        <div id="companion-choices"></div>
+        <div id="companion-rows"></div>
+      </fieldset>
+      <fieldset>
+        <legend>Additional Services</legend>
+        <div id="additional-rows"></div>
+        <div class="actions">
+          <label>Additional service type
+            <select id="add-service" disabled></select>
+          </label>
+          <button type="button" id="add-service-button" disabled>Add service</button>
+        </div>
+      </fieldset>
+    </div>
+  </details>
+  <details>
+    <summary>Device configuration</summary>
+    <div class="section">
+      <label>Physical devices supported
+        <select id="device-mode">
+          <option value="single">One device</option>
+          <option value="multiple">Multiple devices</option>
+        </select>
+      </label>
+      <p>Each device has a stable ID and a name. Define any additional fields here. Users enter their device details in the generated plugin’s settings.</p>
+      <div id="device-fields"></div>
+      <button id="add-field" type="button">Add field</button>
+    </div>
+  </details>
+  <details>
+    <summary>Download project</summary>
+    <div class="section">
+      <button id="download" type="submit" disabled>Create and download ZIP</button>
+    </div>
+  </details>
+  <p id="status" role="status" aria-live="polite">Loading service catalog…</p>
+</form>
