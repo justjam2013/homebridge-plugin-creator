@@ -7,7 +7,7 @@ Export the initializer from your plugin's entry point.
 
 ```ts
 import type { PlatformAccessory } from 'homebridge' with { "resolution-mode": "import" };
-import { createPlugin } from 'homebridge-plugin-framework';
+import { createPlugin } from 'homebridge-plugin-creator';
 
 export = createPlugin({
   pluginName: 'homebridge-example', // Must match this plugin's package.json name.

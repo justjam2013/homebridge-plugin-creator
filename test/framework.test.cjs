@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { createPlugin } = require('homebridge-plugin-framework');
+const { createPlugin } = require('homebridge-plugin-creator');
 
 test('registers the consumer platform and delivers lifecycle events to each instance', () => {
   const api = new EventEmitter();
