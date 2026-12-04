@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { compile } from 'json-schema-to-typescript';
 import type { JSONSchema } from 'json-schema-to-typescript';
-import { isObject, loadPackageSchema, localReference, schemaChildren } from './package-schema.js';
+import { isObject, loadPackageSchema, localReference, schemaChildren, schemaFingerprint } from './package-schema.js';
 import type { Schema } from './package-schema.js';
 import { compileConfigValidator } from './validate-config.js';
 
@@ -134,6 +134,7 @@ function describeLiterals(schema: Schema): void {
 
 async function generateConfig(moduleFilename: string, outputFilename: string): Promise<void> {
   const { schema }: ReturnType<typeof loadPackageSchema> = loadPackageSchema(resolve(moduleFilename));
+  const fingerprint: string = schemaFingerprint(schema);
   compileConfigValidator(schema);
 
   const shape: Schema = structuredClone(schema);
@@ -145,7 +146,22 @@ async function generateConfig(moduleFilename: string, outputFilename: string): P
   });
 
   // Keep the compiler's helper declarations private to the generated module.
-  const configModule: string = declarations.replace(/^export /gm, '') + '\nexport type { Config };\n';
+  const configModule: string = `import { createSchemaPlugin } from 'homebridge-plugin-creator/framework';
+import type { Switch as FrameworkSwitch, SwitchContext as FrameworkSwitchContext } from 'homebridge-plugin-creator/framework';
+
+${declarations.replace(/^export /gm, '')}
+export type { Config };
+export type AccessoryConfig = NonNullable<Config['accessories']>[number];
+export type Switch = FrameworkSwitch<AccessoryConfig>;
+export type SwitchContext = FrameworkSwitchContext<AccessoryConfig>;
+
+export function createPlugin(options: {
+  readonly moduleLocation: string | URL;
+  readonly accessories: Readonly<Record<string, new () => Switch>>;
+}): ReturnType<typeof createSchemaPlugin> {
+  return createSchemaPlugin(${JSON.stringify(fingerprint)}, options);
+}
+`;
   await mkdir(dirname(outputFilename), { recursive: true });
   await writeFile(outputFilename, `// Generated from config.schema.json. Do not edit.\n\n${configModule}`);
 }

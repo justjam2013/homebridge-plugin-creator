@@ -27,7 +27,7 @@
     "generate:config": "node --import tsx src/framework/generate-config.ts src/index.ts src/creator/config.generated.ts"
   },
   "peerDependencies": {
-    "homebridge": "^1.11.0 || ^2.0.0"
+    "homebridge": "^2.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
@@ -43,5 +43,8 @@
   },
   "keywords": [
     "homebridge-plugin"
-  ]
+  ],
+  "engines": {
+    "node": "^22.12.0 || ^24 || ^26"
+  }
 }

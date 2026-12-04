@@ -1,8 +1,14 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export type Schema = Record<string, unknown>;
+
+export function schemaFingerprint(schema: Schema): string {
+  // Preserve schema evaluation order, including branches and default application.
+  return createHash('sha256').update(JSON.stringify(schema)).digest('hex');
+}
 
 export interface PluginMetadata {
   readonly pluginName: string;
@@ -105,7 +111,7 @@ function accessorySchema(declaration: unknown): Schema {
   }
   const properties: Schema = isObject(items?.properties) ? items.properties : {};
   const required: unknown[] = Array.isArray(items?.required) ? items.required : [];
-  for (const field of ['id', 'name']) {
+  for (const field of ['id', 'name', 'type']) {
     if (Object.hasOwn(properties, field) || required.includes(field)) {
       throw new Error(`Consumer schema cannot redeclare reserved accessory field "${field}"`);
     }
@@ -119,10 +125,11 @@ function accessorySchema(declaration: unknown): Schema {
       additionalProperties: items?.additionalProperties ?? false,
       properties: {
         ...properties,
+        type: { type: 'string', minLength: 1, pattern: '\\S' },
         id: { type: 'string', minLength: 1 },
         name: { type: 'string', minLength: 1, pattern: '\\S' },
       },
-      required: [...required, 'id', 'name'],
+      required: [...required, 'id', 'name', 'type'],
     },
   };
 }
@@ -154,6 +161,16 @@ function normalizeSchema(schema: Schema, root: boolean = true): void {
     }
     schema.type = types.includes('null') ? types : [...types, 'null'];
     delete schema.nullable;
+  }
+
+  if (Object.hasOwn(schema, 'properties')) {
+    const type: unknown = schema.type;
+    if (type === undefined) {
+      schema.type = 'object';
+    } else if (type !== 'object' && !(Array.isArray(type) && type.includes('object')
+      && type.every(member => member === 'object' || member === 'null'))) {
+      throw new Error('Schema with "properties" must use an object type (optionally nullable)');
+    }
   }
 
   if (isObject(schema.properties)) {
