@@ -1,0 +1,31 @@
+{
+  "name": "homebridge-plugin-framework",
+  "version": "0.1.0",
+  "description": "A TypeScript library for building Homebridge dynamic platform plugins",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "homebridge": "^1.11.0 || ^2.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "homebridge": "^2.5.1",
+    "typescript": "~5.9.3"
+  }
+}
