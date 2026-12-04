@@ -6,9 +6,9 @@
     "outDir": "dist",
     "declaration": true,
     "strict": true,
-    "paths": { "homebridge-plugin-creator/framework": ["./src/framework/index.ts"] },
     "skipLibCheck": true
   },
-  "include": ["src"],
-  "exclude": ["src/framework/generate-config.ts"]
+  "include": [
+    "src"
+  ]
 }

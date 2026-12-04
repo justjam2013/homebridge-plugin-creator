@@ -1,3 +1,4 @@
 node_modules/
 dist/
 /src/creator/config.generated.ts
+/vendor/homebridge-plugin-framework-*.tgz

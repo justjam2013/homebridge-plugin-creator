@@ -10,21 +10,19 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./framework": {
-      "types": "./dist/framework/index.d.ts",
-      "default": "./dist/framework/index.js"
     }
   },
   "files": [
-    "dist",
+    "dist/index.js",
+    "dist/index.d.ts",
+    "dist/creator",
     "config.schema.json"
   ],
   "scripts": {
-    "build": "npm run generate:config && tsc -p tsconfig.json && tsc -p tsconfig.check.json",
+    "build": "npm run generate:config && tsc -p tsconfig.json",
     "test": "npm run build && node --test",
     "prepack": "npm run build",
-    "generate:config": "node --import tsx src/framework/generate-config.ts src/index.ts src/creator/config.generated.ts"
+    "generate:config": "homebridge-generate-config src/index.ts src/creator/config.generated.ts"
   },
   "peerDependencies": {
     "homebridge": "^2.0.0"
@@ -32,14 +30,10 @@
   "devDependencies": {
     "@types/node": "^22.20.7",
     "homebridge": "^2.5.1",
-    "json-schema-to-typescript": "^15.0.4",
-    "tsx": "^4.23.15",
     "typescript": "~5.9.3"
   },
   "dependencies": {
-    "ajv": "^8.20.0",
-    "ajv-formats": "^3.0.1",
-    "ajv-keywords": "^5.1.0"
+    "homebridge-plugin-framework": "file:vendor/homebridge-plugin-framework-0.1.0.tgz"
   },
   "keywords": [
     "homebridge-plugin"
