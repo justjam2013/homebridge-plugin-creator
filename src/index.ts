@@ -1,19 +1,18 @@
-import { createPlugin } from './creator/config.generated.js';
-import type { Switch, SwitchContext } from './creator/config.generated.js';
+import { createAccessory } from './creator/config.generated.js';
+import type { SwitchHandlers, SwitchService } from 'homebridge-plugin-framework';
+import type { AccessoryContext, AccessoryLifecycle } from './creator/config.generated.js';
 
-class MySwitch implements Switch {
-  public readonly type = 'switch';
+class MySwitch implements AccessoryLifecycle, SwitchService {
   #on: boolean = false;
 
-  public setup(_context: SwitchContext): void {}
+  public setup(_context: AccessoryContext): void {}
 
-  public async getOn(): Promise<boolean> {
-    return this.#on;
-  }
-
-  public async setOn(value: boolean): Promise<void> {
-    this.#on = value;
-  }
+  public readonly switch: SwitchHandlers = {
+    getOn: async (): Promise<boolean> => this.#on,
+    setOn: async (value: boolean): Promise<void> => {
+      this.#on = value;
+    },
+  };
 }
 
-export = createPlugin({ moduleLocation: __filename, accessories: { mySwitch: MySwitch } });
+export = createAccessory({ implementation: MySwitch, services: [{ switch: [] }] });

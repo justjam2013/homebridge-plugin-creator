@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { generatePlugin } from './generate-plugin.js';
+import { createPlugin } from './create-plugin.js';
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -20,7 +20,7 @@ async function main(): Promise<void> {
     || destination === undefined) {
     throw new Error('Usage: node dist/generate-cli.js --package-name NAME --display-name NAME --platform-alias ALIAS --destination DIRECTORY');
   }
-  console.log(await generatePlugin({ packageName, displayName, platformAlias, destination }));
+  console.log(await createPlugin({ packageName, displayName, platformAlias, destination }));
 }
 
 main().catch((error: unknown): void => {

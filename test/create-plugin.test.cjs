@@ -4,7 +4,7 @@ const { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } = 
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { generatePlugin } = require('../dist/generate-plugin.js');
+const { createPlugin } = require('../dist/create-plugin.js');
 
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'creator-test-')));
@@ -22,10 +22,17 @@ async function fixture(t) {
 
 test('generation produces an independent Switch project with strict TypeScript', async (t) => {
   const { options } = await fixture(t);
-  assert.equal(await generatePlugin(options), options.destination);
+  assert.equal(await createPlugin(options), options.destination);
   assert.deepEqual((await readdir(options.destination)).sort(),
     ['.gitignore', 'config.schema.json', 'package.json', 'src', 'tsconfig.json']);
   assert.deepEqual((await readdir(join(options.destination, 'src'))).sort(), ['index.ts', 'switch.ts']);
+
+  const entry = await readFile(join(options.destination, 'src/index.ts'), 'utf8');
+  assert.match(entry, /createAccessory\(\{ implementation: MySwitch, services: \[\{ switch: \[\] \}\] \}\)/);
+  const implementation = await readFile(join(options.destination, 'src/switch.ts'), 'utf8');
+  assert.match(implementation, /readonly switch: SwitchHandlers/);
+  assert.match(implementation, /getOn: async \(\).*=> this\.#on/);
+  assert.match(implementation, /setOn: async \(value: boolean\).*=> \{/);
 
   const manifest = JSON.parse(await readFile(join(options.destination, 'package.json'), 'utf8'));
   assert.equal(manifest.name, options.packageName);
@@ -51,7 +58,7 @@ test('invalid inputs and missing parents leave the filesystem untouched', async 
     [{ destination: root + '\\..\\elsewhere' }, /parent traversal/],
     [{ destination: join(root, 'missing', 'plugin') }, { code: 'ENOENT' }],
   ]) {
-    await assert.rejects(generatePlugin({ ...options, ...override }), message);
+    await assert.rejects(createPlugin({ ...options, ...override }), message);
     assert.deepEqual(await readdir(root), []);
   }
 });
@@ -66,7 +73,7 @@ test('existing directories, files and dangling symlinks are preserved', async (t
   await symlink(join(root, 'absent'), link);
 
   for (const destination of [options.destination, file, link]) {
-    await assert.rejects(generatePlugin({ ...options, destination }), { code: 'EEXIST' });
+    await assert.rejects(createPlugin({ ...options, destination }), { code: 'EEXIST' });
   }
   assert.equal(await readFile(join(options.destination, 'package.json'), 'utf8'), 'existing project');
   assert.equal(await readFile(file, 'utf8'), 'existing file');
@@ -75,7 +82,7 @@ test('existing directories, files and dangling symlinks are preserved', async (t
 
 test('concurrent calls reserve the destination exactly once', async (t) => {
   const { options } = await fixture(t);
-  const results = await Promise.allSettled([generatePlugin(options), generatePlugin(options)]);
+  const results = await Promise.allSettled([createPlugin(options), createPlugin(options)]);
   assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1);
   assert.equal(results.find(({ status }) => status === 'rejected').reason.code, 'EEXIST');
   assert.deepEqual((await readdir(join(options.destination, 'src'))).sort(), ['index.ts', 'switch.ts']);

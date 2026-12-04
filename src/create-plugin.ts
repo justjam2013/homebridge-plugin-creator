@@ -1,7 +1,7 @@
 import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 
-export interface GeneratePluginOptions {
+export interface CreatePluginOptions {
   readonly packageName: string;
   readonly displayName: string;
   readonly platformAlias: string;
@@ -9,31 +9,30 @@ export interface GeneratePluginOptions {
   readonly destination: string;
 }
 
-const pluginSource: string = `import { createPlugin } from './config.generated.js';
+const pluginSource: string = `import { createAccessory } from './config.generated.js';
 import { MySwitch } from './switch.js';
 
-export = createPlugin({ moduleLocation: __filename, accessories: { mySwitch: MySwitch } });
+export = createAccessory({ implementation: MySwitch, services: [{ switch: [] }] });
 `;
 
-const switchSource: string = `import type { Switch, SwitchContext } from './config.generated.js';
+const switchSource: string = `import type { SwitchHandlers, SwitchService } from 'homebridge-plugin-framework';
+import type { AccessoryContext, AccessoryLifecycle } from './config.generated.js';
 
-export class MySwitch implements Switch {
-  public readonly type: 'switch' = 'switch';
+export class MySwitch implements AccessoryLifecycle, SwitchService {
   #on: boolean = false;
 
-  public setup(_context: SwitchContext): void {}
+  public setup(_context: AccessoryContext): void {}
 
-  public async getOn(): Promise<boolean> {
-    return this.#on;
-  }
-
-  public async setOn(value: boolean): Promise<void> {
-    this.#on = value;
-  }
+  public readonly switch: SwitchHandlers = {
+    getOn: async (): Promise<boolean> => this.#on,
+    setOn: async (value: boolean): Promise<void> => {
+      this.#on = value;
+    },
+  };
 }
 `;
 
-export async function generatePlugin(options: GeneratePluginOptions): Promise<string> {
+export async function createPlugin(options: CreatePluginOptions): Promise<string> {
   const { packageName, displayName, platformAlias, accessoryType = 'Switch', destination } = options;
   if (typeof packageName !== 'string' || packageName.length > 214
     || !/^homebridge-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(packageName)
@@ -92,6 +91,7 @@ export async function generatePlugin(options: GeneratePluginOptions): Promise<st
       rootDir: 'src',
       outDir: 'dist',
       strict: true,
+      skipLibCheck: true,
       noEmitOnError: true,
     },
     include: ['src'],

@@ -22,7 +22,8 @@
     "build": "npm run generate:config && tsc -p tsconfig.json",
     "test": "npm run build && node --test",
     "prepack": "npm run build",
-    "generate:config": "homebridge-generate-config src/index.ts src/creator/config.generated.ts"
+    "generate:config": "homebridge-generate-config src/index.ts src/creator/config.generated.ts",
+    "test:integration": "npm run build && node scripts/smoke-homebridge.cjs"
   },
   "peerDependencies": {
     "homebridge": "^2.0.0"
